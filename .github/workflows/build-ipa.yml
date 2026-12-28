@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project ReelFlow.xcodeproj \
-            -target ReelFlow \
+            -scheme ReelFlow \
             -sdk iphoneos \
             -configuration Release \
             -destination 'generic/platform=iOS' \

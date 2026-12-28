@@ -96,13 +96,13 @@ final class CatVodEngine {
     func detail(id: String) async throws -> [String: Any] {
         let v = try call("detail", args: [id])
         if let arr = v.toArray() as? [[String: Any]], let first = arr.first { return first }
-        if let dict = v.toDictionary() as? [String: Any] { return dict }
+        if let dict = v.toDictionary() { return dict }
         throw EngineError.invalidResult
     }
 
     func player(flag: String, id: String) async throws -> [String: Any] {
         let v = try call("playerContent", args: [flag, id])
-        return (v.toDictionary() as? [String: Any]) ?? [:]
+        return v.toDictionary() ?? [:]
     }
 
     private func call(_ name: String, args: [Any]) throws -> JSValue {

@@ -13,7 +13,9 @@ final class TMDBService {
     }
 
     var config = Config() {
-        didSet { cache.removeAll() }
+        didSet {
+            if oldValue.baseURL != config.baseURL || oldValue.apiKey != config.apiKey { cache.removeAll() }
+        }
     }
 
     private let session: URLSession = {
@@ -23,7 +25,7 @@ final class TMDBService {
         return URLSession(configuration: cfg)
     }()
 
-    private var cache: [String: Data] = [:]
+    private let cache = NSCache<NSString, NSData>()
     private let decoder = JSONDecoder()
 
     // MARK: - DTO
@@ -44,7 +46,35 @@ final class TMDBService {
     }
 
     private struct SearchResponse: Decodable { let results: [TVResult] }
-    private struct SeasonResponse: Decodable { let episodes: [EpisodeDTO] }
+    private struct SeasonResponse: Decodable { let episodes: [EpisodeDTO]; let season_number: Int? }
+
+    struct TVDetail: Decodable {
+        let id: Int
+        let name: String
+        let overview: String?
+        let first_air_date: String?
+        let vote_average: Double?
+        let poster_path: String?
+        let backdrop_path: String?
+        let number_of_seasons: Int?
+        let number_of_episodes: Int?
+        let genres: [GenreDTO]?
+        let seasons: [SeasonDTO]?
+
+        var year: Int? { first_air_date.flatMap { Int($0.prefix(4)) } }
+    }
+    struct GenreDTO: Decodable { let name: String }
+    struct SeasonDTO: Decodable { let season_number: Int; let episode_count: Int?; let name: String? }
+
+    private struct ImagesResponse: Decodable { let logos: [LogoDTO]? }
+    private struct LogoDTO: Decodable {
+        let file_path: String?
+        let iso_639_1: String?
+        let aspect_ratio: Double?
+        let width: Int?
+        let height: Int?
+        var iso_lang: String? { iso_639_1 }
+    }
 
     private struct EpisodeDTO: Decodable {
         let episode_number: Int
@@ -163,9 +193,12 @@ final class TMDBService {
     }
 
     /// 把 TMDB 刮削结果合并进源里的集：按集号匹配，补剧名/简介/剧照/时长/播出日期，保留 rawName 与 playURL
-    static func merge(rawFiles: [RawFile], tmdbEpisodes: [Episode], season: Int = 1) -> [Episode] {
+    /// - 缺剧照：用剧照 → 剧集背景图 → 整剧背景图逐级兜底，绝不留空白
+    /// - 缺简介：用整剧简介兜底；缺集名：用「第 N 集」
+    static func merge(rawFiles: [RawFile], tmdbEpisodes: [Episode], season: Int = 1,
+                      fallbackStill: String? = nil, fallbackOverview: String? = nil) -> [Episode] {
         let sorted = EpisodeTitleParser.sort(rawFiles)
-        let byNumber = Dictionary(uniqueKeysWithValues: tmdbEpisodes.map { ($0.number, $0) })
+        let byNumber = Dictionary(tmdbEpisodes.map { ($0.number, $0) }, uniquingKeysWith: { a, _ in a })
         var out: [Episode] = []
         var cursor = 1
         for item in sorted {
@@ -174,20 +207,101 @@ final class TMDBService {
             if let t = byNumber[num] {
                 var ep = t
                 ep.rawName = item.raw.name
-                ep.playURL = item.raw.url
+                ep.playURL = item.raw.url.isEmpty ? nil : item.raw.url
+                if ep.still == nil { ep.still = fallbackStill }
+                if ep.overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ep.overview = fallbackOverview ?? ""
+                }
+                if ep.title.trimmingCharacters(in: .whitespaces).isEmpty { ep.title = "第\(num)集" }
                 out.append(ep)
             } else {
+                let clean = item.parsed.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 out.append(Episode(number: num,
-                                   title: item.parsed.cleanTitle.isEmpty ? "第\(num)集" : item.parsed.cleanTitle,
-                                   overview: "",
-                                   still: nil,
+                                   title: clean.isEmpty ? "第\(num)集" : clean,
+                                   overview: fallbackOverview ?? "",
+                                   still: fallbackStill,
                                    runtime: nil,
                                    airDate: nil,
                                    rawName: item.raw.name,
-                                   playURL: item.raw.url))
+                                   playURL: item.raw.url.isEmpty ? nil : item.raw.url))
             }
         }
         return out.sorted { $0.number < $1.number }
+    }
+
+    // MARK: - 详情 / 剧名 LOGO
+
+    /// 剧集详情（概要、评分、背景图、季列表）
+    func detail(tvID: Int) async throws -> TVDetail {
+        try await get("tv/\(tvID)", query: [.init(name: "language", value: "zh-CN")])
+    }
+
+    /// TMDB 剧名 LOGO：优先简体中文、其次英文、最后无语言；取横向宽幅里最宽的一张（≤ 6 倍宽度）
+    func logoURL(tvID: Int) async throws -> String? {
+        let resp: ImagesResponse = try await get("tv/\(tvID)/images",
+            query: [.init(name: "include_image_language", value: "zh,en,null")])
+        let logos = (resp.logos ?? []).filter { ($0.file_path ?? "").isEmpty == false }
+        guard !logos.isEmpty else { return nil }
+        func ranked(_ lang: String?) -> [LogoDTO] {
+            logos.filter { $0.iso_lang == lang }
+                 .filter { ($0.aspect_ratio ?? 2.0) >= 1.4 }
+                 .sorted { ($0.width ?? 0) > ($1.width ?? 0) }
+        }
+        let pick = ranked("zh").first ?? ranked("en").first ?? ranked(nil).first
+            ?? logos.filter { $0.iso_lang == "zh" }.first
+            ?? logos.sorted { ($0.width ?? 0) > ($1.width ?? 0) }.first
+        return Self.imageURL(pick?.file_path, size: "w780")
+    }
+
+    /// 一条龙刮削：匹配 → 详情 → LOGO → 逐集，全部并发；返回合并后的结果
+    struct ScrapeResult {
+        var tvID: Int
+        var detail: TVDetail
+        var logo: String?
+        var backdrop: String?
+        var episodes: [Episode]
+        var rawEpisodes: [Episode]   // 纯 TMDB 逐集（未合并原始文件名），切换选源时可本地重算
+        var tmdbCount: Int
+    }
+
+    func scrape(query: String, year: Int?, altTitles: [String] = [], rawFiles: [RawFile],
+                knownTV: TVDetail? = nil, fallbackBackdrop: String? = nil,
+                forcedImage: String? = nil, season: Int = 1) async throws -> ScrapeResult {
+        let tv: TVResult
+        let detail: TVDetail
+        if let knownTV {
+            detail = knownTV
+            tv = TVResult(id: knownTV.id, name: knownTV.name, original_name: nil, overview: knownTV.overview,
+                          poster_path: knownTV.poster_path, backdrop_path: knownTV.backdrop_path,
+                          first_air_date: knownTV.first_air_date, vote_average: knownTV.vote_average,
+                          popularity: 0, genre_ids: nil)
+        } else {
+            guard let m = try await bestMatch(query: query, year: year, altTitles: altTitles) else {
+                throw TMDBError.noMatch
+            }
+            tv = m
+            detail = try await self.detail(tvID: m.id)
+        }
+        let tvID = tv.id
+        // 并发：LOGO + 逐集
+        async let logoTask: String? = try? await logoURL(tvID: tvID)
+        async let epsTask: [Episode] = ((try? await episodes(tvID: tvID, season: season)) ?? [])
+        let logo = await logoTask
+        let tmdbEps = await epsTask
+
+        let backdrop = Self.imageURL(detail.backdrop_path, size: "w1280")
+            ?? fallbackBackdrop ?? forcedImage ?? Self.imageURL(detail.poster_path, size: "w780")
+        let stillFallback = backdrop ?? fallbackBackdrop
+        let raw = rawFiles.isEmpty ? Self.syntheticRawFiles(count: max(detail.number_of_episodes ?? tmdbEps.count, tmdbEps.count)) : rawFiles
+        let merged = Self.merge(rawFiles: raw, tmdbEpisodes: tmdbEps, season: season,
+                                fallbackStill: stillFallback, fallbackOverview: detail.overview)
+        return ScrapeResult(tvID: tv.id, detail: detail, logo: logo, backdrop: backdrop,
+                            episodes: merged, rawEpisodes: tmdbEps, tmdbCount: tmdbEps.count)
+    }
+
+    /// TMDB 完全没有逐集信息时，用总集数生成占位集（剧名用「第 N 集」，剧照用背景图兜底）
+    static func syntheticRawFiles(count: Int) -> [RawFile] {
+        (1...max(1, count)).map { RawFile(name: String(format: "第%02d集", $0), url: "", size: nil) }
     }
 
     // MARK: - 图片
@@ -213,8 +327,8 @@ final class TMDBService {
 
         // 简单内存缓存：同一 URL 短时间内只打一次（搜索/换季反复调用时提速）
         let cacheKey = url.absoluteString
-        if let hit = cache[cacheKey] {
-            return try decoder.decode(T.self, from: hit)
+        if let hit = cache.object(forKey: cacheKey as NSString) {
+            return try decoder.decode(T.self, from: hit as Data)
         }
 
         var req = URLRequest(url: url)
@@ -223,7 +337,7 @@ final class TMDBService {
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw TMDBError.badURL }
         guard (200..<300).contains(http.statusCode) else { throw TMDBError.http(http.statusCode) }
-        cache[cacheKey] = data
+        cache.setObject(data as NSData, forKey: cacheKey as NSString)
         return try decoder.decode(T.self, from: data)
     }
 }

@@ -1,32 +1,118 @@
 import SwiftUI
+import UIKit
+import CryptoKit
 
-// MARK: - 远程图片（带渐变占位，加载完淡入）
+// MARK: - 高速图片缓存（内存 NSCache + 磁盘缓存 + 后台位图预解码 + 淡入）
+
+final class ImageCache {
+    static let shared = ImageCache()
+
+    private let mem = NSCache<NSString, UIImage>()
+    private let diskDir: URL
+    private let diskQueue = DispatchQueue(label: "com.qinghe.reelflow.imagecache", qos: .utility)
+    private let session: URLSession
+
+    private init() {
+        mem.totalCostLimit = 160 * 1024 * 1024
+        mem.countLimit = 400
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        diskDir = caches.appendingPathComponent("rf-image-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+        let cfg = URLSessionConfiguration.default
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 25
+        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.urlCache = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024, diskPath: "rf-urlimg")
+        session = URLSession(configuration: cfg)
+    }
+
+    private static func fileName(_ url: String) -> String {
+        let digest = Insecure.MD5.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
+        return digest + ".img"
+    }
+
+    func cached(_ url: String) -> UIImage? {
+        if let m = mem.object(forKey: url as NSString) { return m }
+        let file = diskDir.appendingPathComponent(Self.fileName(url))
+        if let data = try? Data(contentsOf: file), let raw = UIImage(data: data) {
+            let img = raw.preparingForDisplay() ?? raw
+            mem.setObject(img, forKey: url as NSString, cost: data.count)
+            return img
+        }
+        return nil
+    }
+
+    /// 同步取图（已经是缓存则立即返回，不阻塞网络）；供预取使用
+    func prefetch(_ urls: [String]) {
+        for u in urls where !u.isEmpty && cached(u) == nil {
+            Task.detached(priority: .utility) { [weak self] in _ = await self?.load(u) }
+        }
+    }
+
+    func load(_ url: String) async -> UIImage? {
+        if let hit = cached(url) { return hit }
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u)
+        req.cachePolicy = .returnCacheDataElseLoad
+        req.timeoutInterval = 12
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, _) = try await session.data(for: req)
+            guard let raw = UIImage(data: data) else { return nil }
+            let decoded = raw.preparingForDisplay() ?? raw
+            mem.setObject(decoded, forKey: url as NSString, cost: data.count)
+            let file = diskDir.appendingPathComponent(Self.fileName(url))
+            diskQueue.async { try? data.write(to: file, options: .atomic) }
+            return decoded
+        } catch {
+            return nil
+        }
+    }
+
+    var cachedCountHint: String { "内存+磁盘双缓存" }
+
+    func clear() {
+        mem.removeAllObjects()
+        try? FileManager.default.removeItem(at: diskDir)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+    }
+}
+
+// MARK: - 远程图片（带渐变占位，加载完淡入；走高速缓存）
 
 struct RemoteImage: View {
     let url: String?
     var contentMode: ContentMode = .fill
+    @State private var image: UIImage?
 
     var body: some View {
         Color.clear
             .overlay {
-                if let url, let u = URL(string: url) {
-                    AsyncImage(url: u, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().aspectRatio(contentMode: contentMode).transition(.opacity)
-                        case .failure:
-                            placeholder
-                        case .empty:
-                            placeholder
-                        @unknown default:
-                            placeholder
-                        }
-                    }
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .transition(.opacity)
                 } else {
                     placeholder
                 }
             }
             .clipped()
+            .task(id: url) {
+                guard let url, !url.isEmpty else {
+                    image = nil
+                    return
+                }
+                if let hit = ImageCache.shared.cached(url) {
+                    image = hit
+                    return
+                }
+                let img = await ImageCache.shared.load(url)
+                if !Task.isCancelled {
+                    withAnimation(.easeOut(duration: 0.22)) { image = img }
+                }
+            }
     }
 
     private var placeholder: some View {
@@ -205,5 +291,36 @@ struct EqualizerIcon: View {
         }
         .frame(height: 12, alignment: .bottom)
         .onAppear { phase = true }
+    }
+}
+/// TMDB 剧名 LOGO（透明底 PNG）：按高度自适应宽度，共享高速图片缓存，加载完自然出现
+struct LogoImage: View {
+    let url: String?
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Color.clear.frame(width: 1, height: 1)
+            }
+        }
+        .task(id: url) {
+            guard let url, !url.isEmpty else {
+                image = nil
+                return
+            }
+            if let hit = ImageCache.shared.cached(url) {
+                image = hit
+                return
+            }
+            let img = await ImageCache.shared.load(url)
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.25)) { image = img }
+            }
+        }
     }
 }

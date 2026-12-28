@@ -20,6 +20,10 @@ targets:
     platform: iOS
     sources:
       - path: ReelFlow
+        excludes:
+          - "Resources"
+    resources:
+      - path: ReelFlow/Resources
     info:
       path: ReelFlow/Info.plist
       properties:

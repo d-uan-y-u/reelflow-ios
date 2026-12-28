@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// 设置页（对应预览 `#page-settings`）
+/// 设置页（对应预览 `#page-settings`）：TMDB / 缓存 / 站源管理全部可点开真实配置
 struct SettingsView: View {
     @EnvironmentObject private var app: AppState
     @State private var showSources = false
+    @State private var showTMDB = false
+    @State private var showPlayerPrefs = false
 
     var body: some View {
         ZStack {
@@ -12,18 +14,28 @@ struct SettingsView: View {
                     header
                     quickCards
                     settingsGroup("内容与服务") {
-                        row("站源管理", systemName: "tray.full.fill", tint: Theme.red, trailing: "\(app.sites.count) 个源 · 34 站点") { showSources = true }
-                        row("影视信息（TMDB）", systemName: "tv.fill", tint: Color(hex: 0x46A0FF), trailing: app.settings.tmdbAPIKey.isEmpty ? "未配置" : "已配置") { ToastCenter.shared.show("TMDB 设置 · 在设置里填写 API Key") }
-                        row("播放与续播", systemName: "play.circle.fill", tint: Color(hex: 0x39D98A), trailing: "\(app.settings.defaultPlayer) · 记忆进度") { ToastCenter.shared.show("播放与续播") }
-                        row("弹幕与匹配", systemName: "message.fill", tint: Color(hex: 0xFFAA3C), trailing: "2 个弹幕源") { ToastCenter.shared.show("弹幕与匹配") }
+                        row("站源管理", systemName: "tray.full.fill", tint: Theme.red,
+                            trailing: "\(app.sites.filter { $0.enabled }.count)/\(app.sites.count) 已启用") { openSources() }
+                        row("影视信息（TMDB）", systemName: "tv.fill", tint: Color(hex: 0x46A0FF),
+                            trailing: app.settings.tmdbAPIKey.isEmpty ? "未配置" : "已配置 · 含 LOGO") { showTMDB = true }
+                        row("播放与缓存", systemName: "play.circle.fill", tint: Color(hex: 0x39D98A),
+                            trailing: "\(app.settings.defaultPlayer) · 缓存 \(cacheTitle(app.settings.cacheMinutes))") { showPlayerPrefs = true }
+                        row("弹幕与匹配", systemName: "message.fill", tint: Color(hex: 0xFFAA3C),
+                            trailing: app.settings.danmakuEnabled ? "已启用" : "已关闭") {
+                            app.settings.danmakuEnabled.toggle()
+                            ToastCenter.shared.show("弹幕：\(app.settings.danmakuEnabled ? "已启用" : "已关闭")")
+                        }
                     }
                     settingsGroup("应用偏好") {
                         row("订阅配置中心", systemName: "bookmark.fill", tint: Color(hex: 0x9678FF), trailing: "3 个订阅") { ToastCenter.shared.show("订阅配置中心") }
-                        row("数据与网络", systemName: "globe.asia.australia.fill", tint: Color(hex: 0x46A0FF), trailing: "缓存 128 MB") { ToastCenter.shared.show("数据与网络") }
-                        row("运行与诊断", systemName: "waveform.path.ecg", tint: Color(hex: 0x39D98A), trailing: "JavaScriptCore · 正常") { ToastCenter.shared.show("运行与诊断") }
+                        row("数据与网络", systemName: "globe.asia.australia.fill", tint: Color(hex: 0x46A0FF), trailing: "清除图片缓存") {
+                            ImageCache.shared.clear()
+                            ToastCenter.shared.show("已清除图片缓存")
+                        }
+                        row("运行与诊断", systemName: "waveform.path.ecg", tint: Color(hex: 0x39D98A), trailing: "JavaScriptCore · 正常") { ToastCenter.shared.show("JavaScriptCore 正常 · 图片缓存 \(ImageCache.shared.cachedCountHint)") }
                     }
                     settingsGroup("关于 ReelFlow") {
-                        row("版本更新", systemName: "arrow.up.circle.fill", tint: Color(hex: 0xEE3D50), trailing: "NEW · 5.2.5+261225") { ToastCenter.shared.show("检查更新") }
+                        row("版本更新", systemName: "arrow.up.circle.fill", tint: Color(hex: 0xEE3D50), trailing: "1.0.0 (Preview 2)") { ToastCenter.shared.show("当前已是最新预览版") }
                         row("功能引导", systemName: "lightbulb.fill", tint: Color(hex: 0xFFAA3C), trailing: "重播 6 段动画") { ToastCenter.shared.show("功能引导") }
                         row("公告", systemName: "megaphone.fill", tint: Color(hex: 0x9678FF), trailing: "") { ToastCenter.shared.show("公告") }
                         row("交流与支持", systemName: "paperplane.fill", tint: Color(hex: 0x46A0FF), trailing: "TG @reelflow2") { ToastCenter.shared.show("交流与支持") }
@@ -39,29 +51,56 @@ struct SettingsView: View {
                     .zIndex(10)
             }
         }
+        .sheet(isPresented: $showTMDB) {
+            TMDBConfigView()
+                .environmentObject(app)
+                .presentationDetents([.large])
+                .presentationCornerRadius(28)
+                .presentationBackground(Color(hex: 0x160C09))
+        }
+        .sheet(isPresented: $showPlayerPrefs) {
+            PlayerPrefsView()
+                .environmentObject(app)
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(28)
+                .presentationBackground(Color(hex: 0x160C09))
+        }
+    }
+
+    private func openSources() {
+        withAnimation(Theme.easeIOS) { showSources = true }
+    }
+
+    private func cacheTitle(_ m: Int) -> String {
+        switch m {
+        case 0: return "整集"
+        case 60: return "60 分钟"
+        default: return "\(m) 分钟"
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("设置").font(.system(size: 34, weight: .heavy)).foregroundStyle(Theme.text)
-            Text("ReelFlow 5.2.0 (261113) · 暗色外观").font(.system(size: 13)).foregroundStyle(Theme.text3)
+            Text("ReelFlow 1.0.0 (Preview 2) · 暗色外观").font(.system(size: 13)).foregroundStyle(Theme.text3)
         }
         .padding(.horizontal, Theme.Gap.pageH)
     }
 
     private var quickCards: some View {
         HStack(spacing: 10) {
-            quickCard("play.fill", Theme.red, "播放", "\(app.settings.defaultPlayer) · 自动连播")
-            quickCard("circle.lefthalf.filled", Color(hex: 0xFF5A6E), "外观", "暗色 · 跟随系统")
-            quickCard("message.fill", Color(hex: 0xFF7A8A), "弹幕", "已启用 · 自动匹配")
+            quickCard("play.fill", Theme.red, "播放", "\(app.settings.defaultPlayer) · 缓存 \(cacheTitle(app.settings.cacheMinutes))") { showPlayerPrefs = true }
+            quickCard("circle.lefthalf.filled", Color(hex: 0xFF5A6E), "外观", "暗色 · 跟随系统") { ToastCenter.shared.show("外观：暗色") }
+            quickCard("message.fill", Color(hex: 0xFF7A8A), "弹幕", app.settings.danmakuEnabled ? "已启用 · 自动匹配" : "已关闭") {
+                app.settings.danmakuEnabled.toggle()
+                ToastCenter.shared.show("弹幕：\(app.settings.danmakuEnabled ? "已启用" : "已关闭")")
+            }
         }
         .padding(.horizontal, Theme.Gap.pageH)
     }
 
-    private func quickCard(_ icon: String, _ tint: Color, _ title: String, _ sub: String) -> some View {
-        Button {
-            ToastCenter.shared.show(title)
-        } label: {
+    private func quickCard(_ icon: String, _ tint: Color, _ title: String, _ sub: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))
@@ -99,16 +138,8 @@ struct SettingsView: View {
                     .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.16)))
                 Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
                 Spacer()
-                if trailing.hasPrefix("NEW") {
-                    Text("NEW")
-                        .font(.system(size: 9, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.red))
-                    Text(trailing.replacingOccurrences(of: "NEW · ", with: ""))
-                        .font(.system(size: 12)).foregroundStyle(Theme.text3)
-                } else if !trailing.isEmpty {
-                    Text(trailing).font(.system(size: 12)).foregroundStyle(Theme.text3)
+                if !trailing.isEmpty {
+                    Text(trailing).font(.system(size: 12)).foregroundStyle(Theme.text3).lineLimit(1)
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))

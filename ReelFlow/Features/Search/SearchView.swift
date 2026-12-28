@@ -50,6 +50,7 @@ struct SearchView: View {
             }
             .padding(.top, 12)
         }
+        .swipeBack { dismiss() }
         .onAppear { focused = false }
     }
 

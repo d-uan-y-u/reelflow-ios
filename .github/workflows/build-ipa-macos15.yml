@@ -1,0 +1,71 @@
+name: Build ReelFlow IPA (macos-15)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+
+      - name: Configure the toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+
+      - name: Parse Swift sources
+        run: |
+          set -euo pipefail
+          swiftc -parse $(find ReelFlow -name '*.swift' | sort)
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ReelFlow.xcodeproj \
+            -scheme ReelFlow \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          test -d "$APP"
+          test -f "$APP/catvod_shim.js"
+          rm -rf dist Payload ReelFlow.ipa
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          zip -qry ../ReelFlow.ipa Payload
+          cd ..
+          ls -lh ReelFlow.ipa
+          shasum -a 256 ReelFlow.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReelFlow-iPhone
+          path: ReelFlow.ipa
+          if-no-files-found: error

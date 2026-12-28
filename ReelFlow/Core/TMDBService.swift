@@ -14,7 +14,7 @@ final class TMDBService {
 
     var config = Config() {
         didSet {
-            if oldValue.baseURL != config.baseURL || oldValue.apiKey != config.apiKey { cache.removeAll() }
+            if oldValue.baseURL != config.baseURL || oldValue.apiKey != config.apiKey { cache.removeAllObjects() }
         }
     }
 

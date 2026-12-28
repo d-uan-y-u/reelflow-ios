@@ -96,13 +96,19 @@ final class CatVodEngine {
     func detail(id: String) async throws -> [String: Any] {
         let v = try call("detail", args: [id])
         if let arr = v.toArray() as? [[String: Any]], let first = arr.first { return first }
-        if let dict = v.toDictionary() { return dict }
+        if let dict = v.toDictionary() { return stringKeyed(dict) }
         throw EngineError.invalidResult
     }
 
     func player(flag: String, id: String) async throws -> [String: Any] {
         let v = try call("playerContent", args: [flag, id])
-        return v.toDictionary() ?? [:]
+        return stringKeyed(v.toDictionary())
+    }
+
+    private func stringKeyed(_ d: [AnyHashable: Any]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (k, v) in d { out[String(describing: k)] = v }
+        return out
     }
 
     private func call(_ name: String, args: [Any]) throws -> JSValue {

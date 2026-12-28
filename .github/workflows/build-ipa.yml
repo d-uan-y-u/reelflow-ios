@@ -2,8 +2,6 @@ name: Build ReelFlow IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: write
@@ -30,7 +28,7 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project ReelFlow.xcodeproj \
-            -target ReelFlow \
+            -scheme ReelFlow \
             -sdk iphoneos \
             -configuration Release \
             -destination 'generic/platform=iOS' \
@@ -59,3 +57,4 @@ jobs:
           name: ReelFlow-iPhone
           path: ReelFlow.ipa
           if-no-files-found: error
+
